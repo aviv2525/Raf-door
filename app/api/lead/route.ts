@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Resend } from "resend";
+import { leadRetryAfter } from "./rateLimit";
 
 const MAX_FILES = 3;
 const MAX_FILE_SIZE = 4 * 1024 * 1024; // 4MB
+const SEND_FAILURE = "קרתה תקלה והמייל לא נשלח. נסה שוב מאוחר יותר.";
 
 // helper: הופך "" ל-undefined
 const emptyToUndefined = (v: unknown) => {
@@ -82,6 +84,14 @@ function labelMaps() {
 
 export async function POST(req: Request) {
   try {
+    const retryAfter = await leadRetryAfter(req);
+    if (retryAfter > 0) {
+      return NextResponse.json(
+        { error: "נשלחו יותר מדי בקשות. נסה שוב בעוד רגע." },
+        { status: 429, headers: { "Retry-After": String(retryAfter) } }
+      );
+    }
+
     const form = await req.formData();
 
     // קריאה של שדות (כולל חדשים)
@@ -166,10 +176,10 @@ for (const file of picked) {
 
     const resend = new Resend(process.env.RESEND_API_KEY);
     const toEmail = process.env.LEADS_TO_EMAIL;
-    const fromEmail = process.env.FROM_EMAIL || "Doors Leads <onboarding@resend.dev>";
+    const fromEmail = process.env.FROM_EMAIL || "leads@rafidoors.com";
 
     if (!toEmail) {
-      return NextResponse.json({ error: "Missing LEADS_TO_EMAIL" }, { status: 500 });
+      throw new Error("Missing LEADS_TO_EMAIL");
     }
 
     const m = labelMaps();
@@ -211,7 +221,7 @@ for (const file of picked) {
       ...specLines.map((l) => `- ${l}`),
     ].join("\n");
 
-    await resend.emails.send({
+    const { error } = await resend.emails.send({
       from: fromEmail,
       to: [toEmail],
       subject,
@@ -221,14 +231,19 @@ for (const file of picked) {
         : undefined,
     });
 
+    if (error) {
+      console.error("Resend rejected the lead email", error.name);
+      return NextResponse.json({ error: SEND_FAILURE }, { status: 502 });
+    }
+
     return NextResponse.json({ ok: true });
-  } catch (err: any) {
-    if (err?.issues) {
+  } catch (err) {
+    if (err instanceof z.ZodError) {
       return NextResponse.json(
         { error: "Validation failed", details: err.issues },
         { status: 400 }
       );
     }
-    return NextResponse.json({ error: "Server error" }, { status: 500 });
+    return NextResponse.json({ error: SEND_FAILURE }, { status: 500 });
   }
 }

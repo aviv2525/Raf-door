@@ -124,7 +124,6 @@ export default function HomePage() {
             ))}
           </div>
         </div>
-        
 {/*
   <div className="relative overflow-hidden rounded-3xl border border-zinc-200 bg-white shadow-sm">
           <div className="absolute inset-0 bg-gradient-to-br from-zinc-100 to-white" />
